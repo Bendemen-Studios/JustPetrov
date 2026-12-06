@@ -56,5 +56,23 @@
       "name": "Can't Tame Her — Zara Larsson",
       "url": "https://open.spotify.com/track/4vOoQh9MhS9pyrbvc8LyMz"
     }
-  ]
+  ],
+  "records": {
+    "year": {
+      "seconds": 317180,
+      "period": "2026"
+    },
+    "month": {
+      "seconds": 317180,
+      "period": "SEPTEMBER 2026"
+    },
+    "week": {
+      "seconds": 126926,
+      "period": "SEPTEMBER 2026 / WEEK 3"
+    },
+    "day": {
+      "seconds": 31749,
+      "period": "25/09/2026"
+    }
+  }
 }
