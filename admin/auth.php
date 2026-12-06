@@ -177,6 +177,85 @@ if($action==='logout'){$_SESSION=[];if(ini_get('session.use_cookies')){$p=sessio
 if($action==='request'){if($passwordHash==='')out(false,'ADMIN_PASSWORD_HASH is not configured on the server.');$user=(string)($data['username']??'');$pass=(string)($data['password']??'');if(!hash_equals(USERNAME,$user)||!hash_equals($passwordHash,hash('sha256',$pass))){usleep(250000);out(false,'INVALID LOGIN');}$now=time();$last=(int)($_SESSION['last_code_request']??0);if($last&&$now-$last<30)out(false,'Please wait before requesting another code.');$code=(string)random_int(100000,999999);$_SESSION['auth_code_hash']=hash('sha256',$code);$_SESSION['auth_code_expires']=$now+CODE_TTL;$_SESSION['auth_code_attempts']=0;$_SESSION['last_code_request']=$now;$_SESSION['pending_login']=true;try{sendAuthMail($code,originLocation());}catch(Throwable $e){unset($_SESSION['auth_code_hash'],$_SESSION['auth_code_expires'],$_SESSION['pending_login']);error_log('Admin 2FA mail failed: '.$e->getMessage());out(false,'2FA email could not be sent. Check the server SMTP configuration.');}out(true,'AUTH CODE REQUESTED');}
 if($action==='verify'){if(empty($_SESSION['pending_login'])||empty($_SESSION['auth_code_hash']))out(false,'No active authentication request.');if(time()>(int)($_SESSION['auth_code_expires']??0))out(false,'AUTH CODE EXPIRED');if((int)($_SESSION['auth_code_attempts']??0)>=MAX_CODE_ATTEMPTS)out(false,'TOO MANY ATTEMPTS');$_SESSION['auth_code_attempts']++;$code=trim((string)($data['code']??''));if(!preg_match('/^\d{6}$/',$code)||!hash_equals((string)$_SESSION['auth_code_hash'],hash('sha256',$code)))out(false,'INVALID AUTH CODE');session_regenerate_id(true);$_SESSION['authenticated']=true;$_SESSION['authenticated_at']=time();$_SESSION['authenticated_expires']=time()+LOGIN_TTL;unset($_SESSION['pending_login'],$_SESSION['auth_code_hash'],$_SESSION['auth_code_expires'],$_SESSION['auth_code_attempts']);out(true,'AUTHENTICATED',['authenticated'=>true,'expiresIn'=>LOGIN_TTL]);}
 if($action==='check'){if(empty($_SESSION['authenticated'])||empty($_SESSION['authenticated_expires'])||time()>=(int)$_SESSION['authenticated_expires']){$_SESSION=[];out(false,'UNAUTHORIZED');}out(true,'AUTHORIZED',['authenticated'=>true,'expiresAt'=>(int)$_SESSION['authenticated_expires']]);}
+if($action==='import_history'){
+    if(empty($_SESSION['authenticated'])||empty($_SESSION['authenticated_expires'])||time()>=(int)$_SESSION['authenticated_expires'])out(false,'UNAUTHORIZED');
+    if($_SERVER['REQUEST_METHOD']!=='POST')out(false,'POST required.');
+    if(!class_exists('ZipArchive'))out(false,'The PHP ZIP extension (ZipArchive) is required on the server.');
+    if(!isset($_FILES['history_zip'])||($_FILES['history_zip']['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_OK)out(false,'Upload a valid Spotify data ZIP file.');
+    $upload=$_FILES['history_zip'];
+    if((int)$upload['size']>100*1024*1024)out(false,'ZIP file is too large. Maximum size is 100 MB.');
+    $zip=new ZipArchive();
+    if($zip->open((string)$upload['tmp_name'])!==true)out(false,'Could not open the ZIP archive.');
+    $historyPath=dirname(__DIR__).'/stats/listening.json';
+    $dataPath=dirname(__DIR__).'/stats/data.json';
+    $history=['processed'=>[],'days'=>[]];
+    if(is_readable($historyPath)){$saved=json_decode((string)file_get_contents($historyPath),true);if(is_array($saved))$history=$saved;}
+    $history['processed']=is_array($history['processed']??null)?$history['processed']:[];
+    $history['days']=is_array($history['days']??null)?$history['days']:[];
+    $processed=array_fill_keys($history['processed'],true);
+    $added=0;$duplicates=0;$filesRead=0;$invalid=0;
+    $tz=new DateTimeZone('Europe/Amsterdam');
+    try{
+        for($i=0;$i<$zip->numFiles;$i++){
+            $entry=$zip->statIndex($i);
+            if(!$entry||!preg_match('/Streaming_History.*\.json$/i',(string)$entry['name']))continue;
+            if((int)($entry['size']??0)>50*1024*1024)continue;
+            $raw=$zip->getFromIndex($i);
+            if(!is_string($raw))continue;
+            $rows=json_decode($raw,true);
+            if(!is_array($rows))continue;
+            $filesRead++;
+            foreach($rows as $row){
+                if(!is_array($row)){$invalid++;continue;}
+                $endTime=(string)($row['endTime']??'');
+                $ms=max(0,(int)($row['msPlayed']??0));
+                $uri=(string)($row['spotifyTrackUri']??'');
+                if($endTime===''||$ms<=0||!str_starts_with($uri,'spotify:track:')){$invalid++;continue;}
+                $trackId=substr($uri,14);
+                if($trackId===''){$invalid++;continue;}
+                try{$played=(new DateTimeImmutable($endTime))->setTimezone($tz);}catch(Throwable){$invalid++;continue;}
+                $key=$played->format(DATE_ATOM).'|'.$trackId;
+                if(isset($processed[$key])){$duplicates++;continue;}
+                $date=$played->format('Y-m-d');
+                if(!isset($history['days'][$date])||!is_array($history['days'][$date]))$history['days'][$date]=['minutes'=>0,'tracks'=>[]];
+                $history['days'][$date]['minutes']+=(float)$ms/60000;
+                $artist=trim((string)($row['artistName']??'Unknown artist'))?:'Unknown artist';
+                $name=trim((string)($row['trackName']??'Unknown track'))?:'Unknown track';
+                $trackUrl='https://open.spotify.com/track/'.$trackId;
+                if(!isset($history['days'][$date]['tracks'][$trackId]))$history['days'][$date]['tracks'][$trackId]=['name'=>$name,'artist'=>$artist,'url'=>$trackUrl,'artistUrl'=>'#','plays'=>0];
+                $history['days'][$date]['tracks'][$trackId]['plays']++;
+                $processed[$key]=true;$added++;
+            }
+        }
+        if($filesRead===0)out(false,'No Spotify Streaming_History JSON files were found in this ZIP.');
+        $history['processed']=array_keys($processed);
+        $write=function(string $path,string $contents):void{$tmp=$path.'.tmp';if(file_put_contents($tmp,$contents,LOCK_EX)===false||!rename($tmp,$path)){@unlink($tmp);throw new RuntimeException('Could not save '.basename($path));}};
+        $write($historyPath,json_encode($history,JSON_UNESCAPED_SLASHES));
+        $data=[];if(is_readable($dataPath)){$savedData=json_decode((string)file_get_contents($dataPath),true);if(is_array($savedData))$data=$savedData;}
+        $totals=['year'=>[],'month'=>[],'week'=>[],'day'=>[]];
+        foreach($history['days'] as $date=>$day){
+            if(!preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$date)||!is_array($day))continue;
+            $seconds=max(0,(int)round((float)($day['minutes']??0)*60));
+            $totals['day'][$date]=($totals['day'][$date]??0)+$seconds;
+            $year=substr($date,0,4);$month=substr($date,0,7);
+            $totals['year'][$year]=($totals['year'][$year]??0)+$seconds;
+            $totals['month'][$month]=($totals['month'][$month]??0)+$seconds;
+            $dt=DateTimeImmutable::createFromFormat('!Y-m-d',$date,$tz);
+            if($dt){$week=$dt->modify('monday this week')->format('Y-m-d');$totals['week'][$week]=($totals['week'][$week]??0)+$seconds;}
+        }
+        $best=static function(array $values,callable $label):array{if(!$values)return['seconds'=>0,'period'=>'NO DATA YET'];arsort($values,SORT_NUMERIC);$key=(string)array_key_first($values);return['seconds'=>(int)$values[$key],'period'=>$label($key)];};
+        $months=['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST','SEPTEMBER','OCTOBER','NOVEMBER','DECEMBER'];
+        $data['records']=[
+            'year'=>$best($totals['year'],static fn($k)=>$k),
+            'month'=>$best($totals['month'],static fn($k)=>$months[(int)substr($k,5,2)-1].' '.substr($k,0,4)),
+            'week'=>$best($totals['week'],static function($k)use($tz,$months){$dt=DateTimeImmutable::createFromFormat('!Y-m-d',$k,$tz);return $dt?$months[(int)$dt->format('n')-1].' '.$dt->format('Y').' / WEEK '.(int)ceil((int)$dt->format('j')/7):$k;}),
+            'day'=>$best($totals['day'],static function($k){$dt=DateTimeImmutable::createFromFormat('!Y-m-d',$k);return $dt?$dt->format('d/m/Y'):$k;})
+        ];
+        $write($dataPath,json_encode($data,JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES).PHP_EOL);
+        out(true,'Spotify history imported.',['added'=>$added,'duplicates'=>$duplicates,'files'=>$filesRead,'invalid'=>$invalid,'totalPlays'=>count($history['processed']),'days'=>count($history['days'])]);
+    }catch(Throwable $e){error_log('Spotify history import failed: '.$e->getMessage());out(false,'Import failed while saving history. Check the server error log.');}
+    finally{$zip->close();}
+}
 if($action==='quota_log'){if(empty($_SESSION['authenticated']))out(false,'UNAUTHORIZED');$log=[];if(is_readable(QUOTA_LOG)){$decoded=json_decode(file_get_contents(QUOTA_LOG)?:'[]',true);if(is_array($decoded))$log=$decoded;}$total=count($log);
 $log=array_reverse(array_values(array_slice($log,-20)));
 out(true,'',['logs'=>$log,'count'=>count($log),'total'=>$total]);}
