@@ -18,7 +18,7 @@
       base.forEach(slide=>slide.querySelector('img')?.setAttribute('draggable','false'));
       base.forEach(slide=>track.appendChild(slide.cloneNode(true)));
 
-      let loopWidth=0,x=0,last=performance.now(),paused=false;
+      let loopWidth=0,x=0,last=performance.now();
       const measure=()=>{
         const items=[...track.children].slice(0,base.length);
         const gap=parseFloat(getComputedStyle(track).gap)||0;
@@ -27,14 +27,9 @@
       const apply=()=>track.style.transform=`translate3d(${x}px,0,0)`;
       const frame=now=>{
         const dt=Math.min(50,now-last)/1000; last=now;
-        if(!paused&&loopWidth){x-=42*dt;if(x<=-loopWidth)x+=loopWidth;apply()}
+        if(loopWidth){x-=42*dt;if(x<=-loopWidth)x+=loopWidth;apply()}
         requestAnimationFrame(frame);
       };
-      const canHover=()=>window.matchMedia('(hover:hover) and (pointer:fine)').matches;
-      slider.addEventListener('mouseenter',()=>{if(canHover())paused=true});
-      slider.addEventListener('mouseleave',()=>{if(canHover())paused=false});
-      slider.addEventListener('touchstart',()=>paused=true,{passive:true});
-      slider.addEventListener('touchend',()=>paused=false,{passive:true});
       window.addEventListener('resize',measure,{passive:true});
       slider.dataset.marqueeClean='1';
       measure();apply();requestAnimationFrame(frame);
