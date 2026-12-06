@@ -192,7 +192,14 @@ if($action==='import_history'){
     if(is_readable($historyPath)){$saved=json_decode((string)file_get_contents($historyPath),true);if(is_array($saved))$history=$saved;}
     $history['processed']=is_array($history['processed']??null)?$history['processed']:[];
     $history['days']=is_array($history['days']??null)?$history['days']:[];
-    $processed=array_fill_keys($history['processed'],true);
+    $processed=[];
+    foreach($history['processed'] as $existingKey){
+        $parts=explode('|',(string)$existingKey);
+        if(count($parts)<2)continue;
+        $existingTrackId=(string)array_pop($parts);
+        $existingTimestamp=implode('|',$parts);
+        try{$existingEpoch=(new DateTimeImmutable($existingTimestamp))->getTimestamp();$processed[$existingEpoch.'|'.$existingTrackId]=true;}catch(Throwable){}
+    }
     $added=0;$duplicates=0;$filesRead=0;$invalid=0;
     $tz=new DateTimeZone('Europe/Amsterdam');
     try{
@@ -213,8 +220,8 @@ if($action==='import_history'){
                 if($endTime===''||$ms<=0||!str_starts_with($uri,'spotify:track:')){$invalid++;continue;}
                 $trackId=substr($uri,14);
                 if($trackId===''){$invalid++;continue;}
-                try{$played=(new DateTimeImmutable($endTime))->setTimezone($tz);}catch(Throwable){$invalid++;continue;}
-                $key=$played->format(DATE_ATOM).'|'.$trackId;
+                try{$played=(new DateTimeImmutable($endTime,$tz))->setTimezone($tz);}catch(Throwable){$invalid++;continue;}
+                $key=$played->getTimestamp().'|'.$trackId;
                 if(isset($processed[$key])){$duplicates++;continue;}
                 $date=$played->format('Y-m-d');
                 if(!isset($history['days'][$date])||!is_array($history['days'][$date]))$history['days'][$date]=['minutes'=>0,'tracks'=>[]];
@@ -224,6 +231,7 @@ if($action==='import_history'){
                 $trackUrl='https://open.spotify.com/track/'.$trackId;
                 if(!isset($history['days'][$date]['tracks'][$trackId]))$history['days'][$date]['tracks'][$trackId]=['name'=>$name,'artist'=>$artist,'url'=>$trackUrl,'artistUrl'=>'#','plays'=>0];
                 $history['days'][$date]['tracks'][$trackId]['plays']++;
+                $history['processed'][]=$played->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s.v\\Z').'|'.$trackId;
                 $processed[$key]=true;$added++;
             }
         }
