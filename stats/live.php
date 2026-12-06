@@ -367,6 +367,17 @@ function refreshSpotifyStats(
         }),
     ];
 
+    // Never replace a previously stored record with an empty result.
+    foreach ($records as $recordKey => &$recordValue) {
+        $previousRecord = $data['records'][$recordKey] ?? null;
+        if ((int) ($recordValue['seconds'] ?? 0) <= 0
+            && is_array($previousRecord)
+            && (int) ($previousRecord['seconds'] ?? 0) > 0) {
+            $recordValue = $previousRecord;
+        }
+    }
+    unset($recordValue);
+
     $data = [
         'updated' => $now->format(DATE_ATOM),
         'month' => $now->format('F Y'),
