@@ -233,7 +233,17 @@ function refreshSpotifyStats(
     $history['backfillCursor'] = $backfillCursor;
     $history['backfillComplete'] = $backfillComplete;
     $history['backfillVersion'] = 2;
-    $processed = array_fill_keys($history['processed'], true);
+    $processed = [];
+    foreach ($history['processed'] as $existingKey) {
+        $parts = explode('|', (string) $existingKey);
+        if (count($parts) < 2) continue;
+        $existingTrackId = (string) array_pop($parts);
+        $existingTimestamp = implode('|', $parts);
+        try {
+            $existingEpoch = (new DateTimeImmutable($existingTimestamp))->getTimestamp();
+            $processed[$existingEpoch . '|' . $existingTrackId] = true;
+        } catch (Throwable) {}
+    }
     $tz = new DateTimeZone($timeZoneName);
     $now = new DateTimeImmutable('now', $tz);
 
@@ -241,21 +251,20 @@ function refreshSpotifyStats(
         $track = $item['track'] ?? null;
         $playedAt = $item['played_at'] ?? null;
         if (!is_array($track) || empty($track['id']) || !$playedAt) continue;
-        $key = $playedAt . '|' . $track['id'];
-        if (isset($processed[$key])) continue;
-
         try {
             $played = (new DateTimeImmutable($playedAt))->setTimezone($tz);
         } catch (Throwable) {
             continue;
         }
+        $trackId = (string) $track['id'];
+        $key = $played->getTimestamp() . '|' . $trackId;
+        if (isset($processed[$key])) continue;
         $date = localDate($played);
         if (!isset($history['days'][$date]) || !is_array($history['days'][$date])) {
             $history['days'][$date] = ['minutes' => 0, 'tracks' => []];
         }
         $history['days'][$date]['minutes'] += ((float) ($track['duration_ms'] ?? 0)) / 60000;
         $artist = $track['artists'][0] ?? [];
-        $trackId = (string) $track['id'];
         if (!isset($history['days'][$date]['tracks'][$trackId])) {
             $history['days'][$date]['tracks'][$trackId] = [
                 'name' => $track['name'] ?? 'Unknown track',
@@ -266,9 +275,9 @@ function refreshSpotifyStats(
             ];
         }
         $history['days'][$date]['tracks'][$trackId]['plays']++;
+        $history['processed'][] = $playedAt . '|' . $trackId;
         $processed[$key] = true;
     }
-    $history['processed'] = array_keys($processed);
 
     $today = $now->format('Y-m-d');
     $monthKey = $now->format('Y-m');
