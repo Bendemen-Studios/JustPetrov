@@ -236,7 +236,6 @@ if($action==='import_history'){
             }
         }
         if($filesRead===0)out(false,'No Spotify Streaming_History JSON files were found in this ZIP.');
-        $history['processed']=array_keys($processed);
         $write=function(string $path,string $contents):void{$tmp=$path.'.tmp';if(file_put_contents($tmp,$contents,LOCK_EX)===false||!rename($tmp,$path)){@unlink($tmp);throw new RuntimeException('Could not save '.basename($path));}};
         $write($historyPath,json_encode($history,JSON_UNESCAPED_SLASHES));
         $data=[];if(is_readable($dataPath)){$savedData=json_decode((string)file_get_contents($dataPath),true);if(is_array($savedData))$data=$savedData;}
